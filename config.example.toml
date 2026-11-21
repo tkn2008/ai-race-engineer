@@ -1,0 +1,42 @@
+# Copy to config.toml to customize your local setup
+
+[telemetry]
+# "r3e_shm" for live RaceRoom on Windows, "replay" for built-in simulator / recorded telemetry
+source = "r3e_shm"
+poll_hz = 60
+stream_hz = 15
+data_dir = "data"
+# Optional: path to a recorded JSONL telemetry file when source = "replay"
+replay_file = ""
+
+[ai]
+ollama_url = "http://localhost:11434"
+model = "qwen2.5:7b"
+# Keep live radio replies ultra-short while driving
+live_max_tokens = 90
+debrief_max_tokens = 450
+temperature = 0.2
+# Set true to rephrase deterministic alerts through Ollama (adds ~300-800ms); false = instant (<10ms)
+rephrase_proactive_alerts = false
+
+[voice]
+enabled = true
+stt_model = "small.en"
+# "cuda" on NVIDIA GPUs, "cpu" otherwise
+stt_device = "cuda"
+stt_compute_type = "int8_float16"
+# Path to Piper ONNX model downloaded by setup_windows.ps1
+piper_model_path = "models/en_US-lessac-medium.onnx"
+audio_sample_rate = 16000
+# Speak proactive alerts only on straights (recommended so engineer doesn't talk mid-braking)
+speak_on_straights_only = true
+
+[ptt]
+# Global keyboard key for Push-to-Talk (e.g. "v", "f9", "space")
+keyboard_key = "v"
+# Optional controller/wheel button code from `inputs` (e.g. "BTN_TR", "BTN_THUMB", or "" to disable)
+gamepad_button = ""
+
+[server]
+host = "127.0.0.1"
+port = 8000
