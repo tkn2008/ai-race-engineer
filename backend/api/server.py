@@ -97,6 +97,16 @@ class VisionConfigPatch(BaseModel):
     passive_radio_cooldown_s: float | None = Field(default=None, ge=5.0)
 
 
+class VoiceConfigPatch(BaseModel):
+    enabled: bool | None = None
+    pitwall_readout: bool | None = None
+    speak_on_straights_only: bool | None = None
+
+
+class VoiceSpeakRequest(BaseModel):
+    text: str
+
+
 class RaceEngineerRuntime:
     def __init__(
         self,
@@ -142,7 +152,10 @@ class RaceEngineerRuntime:
         self.track_path: list[dict[str, float]] = []
         self.ptt_active = False
 
-        self._active_track_key: tuple[str, str, int] | None = None
+        self._live_trace: list[DistanceSample] = []
+        self._last_live_trace_dist: float = -100.0
+        self._ref_trace_preview: list[DistanceSample] = []
+        self._active_track_key: tuple[str, str, int, str] | None = None
         self._current_lap: int | None = None
         self._current_lap_frames: list[TelemetryFrame] = []
         self._lap_start_fuel: float | None = None
@@ -228,6 +241,9 @@ class RaceEngineerRuntime:
         self.latest_corners = []
         self.radio_events = []
         self.track_path = []
+        self._live_trace = []
+        self._last_live_trace_dist = -100.0
+        self._ref_trace_preview = []
         self._current_lap = frame.lap_number
         self._current_lap_frames = []
         self._lap_start_fuel = frame.fuel_left
@@ -277,6 +293,7 @@ class RaceEngineerRuntime:
             self.ref_lap_number = completed_lap_num
             self.ref_samples = samples
             self.ref_corner_metrics = {c.corner_id: c for c in corner_metrics}
+            self._ref_trace_preview = samples[::5]  # ~10m spacing for lightweight live overlay
 
         fuel_used = max(0.0, (self._lap_start_fuel or end_frame.fuel_left) - end_frame.fuel_left)
         summary = LapSummary(
@@ -307,6 +324,53 @@ class RaceEngineerRuntime:
         if tips and not is_best:
             self.engineer.enqueue_alerts([], tips)
 
+        if self.cfg.voice.pitwall_readout:
+            mins = int(actual_time // 60)
+            secs = actual_time % 60
+            time_str = f"{mins} minute {secs:.1f}" if mins > 0 else f"{secs:.1f} seconds"
+            if is_best:
+                msg = f"Lap {completed_lap_num}, {time_str}, new personal best."
+            elif best_prev is not None:
+                diff = actual_time - best_prev
+                msg = f"Lap {completed_lap_num}, {time_str}, {diff:+.2f} off your best."
+            else:
+                msg = f"Lap {completed_lap_num} complete, {time_str}."
+            if self.rivals_summary.car_ahead and self.rivals_summary.car_ahead.gap_to_player_s is not None:
+                ca = self.rivals_summary.car_ahead
+                msg += f" {ca.driver_name} is {abs(ca.gap_to_player_s):.1f} ahead."
+            self.engineer.enqueue_alerts(
+                [StrategyAlert(key=f"lap_readout_{completed_lap_num}", priority=RadioPriority.COACHING, message=msg)],
+                [],
+            )
+
+    def _append_live_trace(self, frame: TelemetryFrame) -> None:
+        if frame.lap_distance - self._last_live_trace_dist < 10.0 and frame.lap_distance >= self._last_live_trace_dist:
+            return
+        self._last_live_trace_dist = frame.lap_distance
+        delta_s = frame.time_delta_best
+        if self.ref_samples:
+            # Interpolate reference elapsed_s at current lap_distance
+            for s in self.ref_samples:
+                if s.dist_m >= frame.lap_distance:
+                    delta_s = frame.lap_time_current - s.elapsed_s
+                    break
+        self._live_trace.append(
+            DistanceSample(
+                dist_m=round(frame.lap_distance, 1),
+                elapsed_s=round(frame.lap_time_current, 3),
+                speed_kph=round(frame.car_speed_kph, 1),
+                throttle=round(frame.throttle, 3),
+                brake=round(frame.brake, 3),
+                steer=round(frame.steer_input, 3),
+                gear=frame.gear,
+                lat_g=round(frame.lat_g, 2),
+                long_g=round(frame.long_g, 2),
+                pos_x=round(frame.pos_x, 2),
+                pos_z=round(frame.pos_z, 2),
+                delta_s=round(delta_s, 3),
+            )
+        )
+
     def process_bundle(self, bundle: TelemetryBundle) -> RadioEvent | None:
         frame = bundle.frame
         self._ensure_session(frame)
@@ -324,6 +388,8 @@ class RaceEngineerRuntime:
             self._finalize_lap(self._current_lap, frame.lap_time_previous, frame)
             self._current_lap = frame.lap_number
             self._current_lap_frames = []
+            self._live_trace = []
+            self._last_live_trace_dist = -100.0
             self._lap_start_fuel = frame.fuel_left
         elif frame.lap_number < self._current_lap:
             # Session restart / back to lap 1
@@ -332,9 +398,12 @@ class RaceEngineerRuntime:
             else:
                 self._current_lap = frame.lap_number
                 self._current_lap_frames = []
+                self._live_trace = []
+                self._last_live_trace_dist = -100.0
                 self._lap_start_fuel = frame.fuel_left
 
         self._current_lap_frames.append(frame)
+        self._append_live_trace(frame)
 
         avg_lap = (
             sum(l.lap_time_s for l in self.completed_laps[-3:]) / len(self.completed_laps[-3:])
@@ -476,7 +545,7 @@ class RaceEngineerRuntime:
                 if radio_ev is not None:
                     await self._broadcast({"type": "radio", "event": radio_ev.model_dump()})
                     asyncio.create_task(self.voice.speak(radio_ev.text))
-                if tick % stream_every == 0:
+                if tick % stream_every == 0 and self._clients:
                     await self._broadcast(self.snapshot_payload())
                 if self.vision.config.enabled and self.vision.config.passive_enabled:
                     if self._vision_task is None or self._vision_task.done():
@@ -497,6 +566,8 @@ class RaceEngineerRuntime:
             "corners": [c.model_dump() for c in self.corners],
             "latest_corners": [c.model_dump() for c in self.latest_corners],
             "completed_laps": [l.model_dump() for l in self.completed_laps],
+            "live_trace": [s.model_dump() for s in self._live_trace],
+            "ref_trace": [s.model_dump() for s in self._ref_trace_preview],
             "track_path": self.track_path,
             "ptt_active": self.ptt_active,
         }
@@ -655,6 +726,22 @@ def create_app(
     async def ask_radio(req: RadioAskRequest) -> dict[str, Any]:
         ev = await runtime.handle_driver_question(req.question)
         return ev.model_dump()
+
+    @app.post("/api/voice/config")
+    async def update_voice_config(patch: VoiceConfigPatch) -> dict[str, Any]:
+        if patch.enabled is not None:
+            app_cfg.voice.enabled = patch.enabled
+        if patch.pitwall_readout is not None:
+            app_cfg.voice.pitwall_readout = patch.pitwall_readout
+        if patch.speak_on_straights_only is not None:
+            app_cfg.voice.speak_on_straights_only = patch.speak_on_straights_only
+            runtime.engineer.speak_on_straights_only = patch.speak_on_straights_only
+        return runtime.voice.status()
+
+    @app.post("/api/voice/speak")
+    async def speak_text(req: VoiceSpeakRequest) -> dict[str, Any]:
+        ok = await runtime.voice.speak(req.text)
+        return {"ok": ok, "voice": runtime.voice.status()}
 
     @app.post("/api/chat")
     async def debrief_chat(req: DebriefChatRequest) -> dict[str, Any]:

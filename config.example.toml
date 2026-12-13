@@ -3,8 +3,8 @@
 [telemetry]
 # "r3e_shm" for live RaceRoom on Windows, "replay" for built-in simulator / recorded telemetry
 source = "r3e_shm"
-poll_hz = 60
-stream_hz = 15
+poll_hz = 30
+stream_hz = 10
 data_dir = "data"
 # Optional: path to a recorded JSONL telemetry file when source = "replay"
 replay_file = ""
@@ -21,10 +21,12 @@ rephrase_proactive_alerts = false
 
 [voice]
 enabled = true
-stt_model = "small.en"
-# "cuda" on NVIDIA GPUs, "cpu" otherwise
-stt_device = "cuda"
-stt_compute_type = "int8_float16"
+# Automatically read out lap summaries, strategy calls, and coaching tips in a human voice
+pitwall_readout = true
+stt_model = "base.en"
+# "cpu" (int8) uses 0 VRAM so RaceRoom never stutters; set "cuda" if you have >=12GB VRAM
+stt_device = "cpu"
+stt_compute_type = "int8"
 # Path to Piper ONNX model downloaded by setup_windows.ps1
 piper_model_path = "models/en_US-lessac-medium.onnx"
 audio_sample_rate = 16000

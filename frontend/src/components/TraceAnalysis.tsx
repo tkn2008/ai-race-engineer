@@ -4,6 +4,9 @@ import { DistanceSample, LapSummary } from '../types';
 interface Props {
   sessionId: string | null;
   laps: LapSummary[];
+  liveTrace?: DistanceSample[];
+  refTrace?: DistanceSample[];
+  trackLength?: number;
 }
 
 function buildPolyline(
@@ -27,65 +30,78 @@ function buildPolyline(
     .join(' ');
 }
 
-export const TraceAnalysis: React.FC<Props> = ({ sessionId, laps }) => {
-  const [selectedLap, setSelectedLap] = useState<number | null>(null);
-  const [samples, setSamples] = useState<DistanceSample[]>([]);
-  const [refSamples, setRefSamples] = useState<DistanceSample[]>([]);
+export const TraceAnalysis: React.FC<Props> = ({
+  sessionId,
+  laps,
+  liveTrace = [],
+  refTrace = [],
+  trackLength = 4000,
+}) => {
+  const [selectedLap, setSelectedLap] = useState<'live' | number>('live');
+  const [histSamples, setHistSamples] = useState<DistanceSample[]>([]);
+  const [histRefSamples, setHistRefSamples] = useState<DistanceSample[]>([]);
   const [refLapNum, setRefLapNum] = useState<number | null>(null);
 
   useEffect(() => {
-    setSelectedLap(null);
-    setSamples([]);
-    setRefSamples([]);
+    setSelectedLap('live');
+    setHistSamples([]);
+    setHistRefSamples([]);
   }, [sessionId]);
 
   useEffect(() => {
-    if (laps.length > 0 && selectedLap === null) {
-      setSelectedLap(laps[laps.length - 1].lap_number);
-    }
-  }, [laps, selectedLap]);
-
-  useEffect(() => {
-    if (!sessionId || selectedLap === null) return;
+    if (!sessionId || selectedLap === 'live') return;
     fetch(`/api/sessions/${sessionId}/laps/${selectedLap}/trace`)
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         if (data) {
-          setSamples(data.samples || []);
-          setRefSamples(data.reference_samples || []);
+          setHistSamples(data.samples || []);
+          setHistRefSamples(data.reference_samples || []);
           setRefLapNum(data.reference_lap_number ?? null);
         }
       })
       .catch(() => {});
   }, [sessionId, selectedLap]);
 
-  if (!laps.length) {
+  const isLive = selectedLap === 'live';
+  const samples = isLive ? liveTrace : histSamples;
+  const refSamples = isLive ? refTrace : histRefSamples;
+
+  if (!isLive && !laps.length) {
     return (
       <div className="panel" style={{ color: '#94a3b8' }}>
-        Complete at least 1 lap to view distance-aligned telemetry traces and PB delta overlays.
+        Drive on track to see Live Lap Traces, or complete a lap to inspect historical overlays.
       </div>
     );
   }
 
   const maxDist = Math.max(
+    trackLength,
     100,
     ...samples.map((s) => s.dist_m),
     ...refSamples.map((s) => s.dist_m)
   );
   const maxSpeed = Math.max(200, ...samples.map((s) => s.speed_kph), ...refSamples.map((s) => s.speed_kph));
   const maxDelta = Math.max(0.5, ...samples.map((s) => Math.abs(s.delta_s)));
-  const activeSummary = laps.find((l) => l.lap_number === selectedLap);
+  const activeSummary = typeof selectedLap === 'number' ? laps.find((l) => l.lap_number === selectedLap) : undefined;
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
       <div className="panel" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
         <div>
-          <span style={{ fontWeight: 700, fontSize: 15 }}>Lap Trace Overlay</span>
+          <span style={{ fontWeight: 700, fontSize: 15 }}>
+            {isLive ? 'Live Lap Trace (In Progress)' : `Lap ${selectedLap} Trace Overlay`}
+          </span>
           <span style={{ marginLeft: 10, fontSize: 13, color: '#94a3b8' }}>
-            Blue = Selected Lap · Dashed Gray = Personal Best {refLapNum ? `(Lap ${refLapNum})` : ''}
+            Blue = {isLive ? 'Live Car' : 'Selected Lap'} · Dashed Gray = Personal Best {refLapNum ? `(Lap ${refLapNum})` : ''}
           </span>
         </div>
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+          <button
+            className={`btn mono ${isLive ? 'btn-primary' : ''}`}
+            onClick={() => setSelectedLap('live')}
+          >
+            ● LIVE LAP
+          </button>
           {laps.map((l) => (
             <button
               key={l.lap_number}

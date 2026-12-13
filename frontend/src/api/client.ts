@@ -50,3 +50,23 @@ export async function triggerVisionAnalyze(question?: string): Promise<{
   if (!res.ok) throw new Error('Vision analyze request failed');
   return res.json();
 }
+
+export async function patchVoiceConfig(patch: { enabled?: boolean; pitwall_readout?: boolean; speak_on_straights_only?: boolean }) {
+  const res = await fetch('/api/voice/config', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch),
+  });
+  if (!res.ok) throw new Error('Failed to update voice config');
+  return res.json();
+}
+
+export async function speakText(text: string) {
+  const res = await fetch('/api/voice/speak', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text }),
+  });
+  if (!res.ok) throw new Error('Failed to speak text');
+  return res.json();
+}

@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import io
+import subprocess
+import sys
 import wave
 from pathlib import Path
 from typing import Any
@@ -14,9 +17,9 @@ from backend.config import VoiceConfig
 class LocalVoiceEngine:
     """
     Local offline speech pipeline:
-    - STT: faster-whisper (CUDA int8_float16 with CPU fallback)
-    - TTS: piper-tts (ONNX voice model played via sounddevice)
-    Gracefully degrades when optional audio/ML packages or audio hardware are unavailable.
+    - STT: faster-whisper (CPU int8 default to preserve GPU VRAM for RaceRoom, or CUDA)
+    - TTS: piper-tts neural human voice (supports both synthesize_wav and legacy synthesize),
+      with automatic Windows SAPI fallback if Piper is not installed.
     """
 
     def __init__(self, cfg: VoiceConfig) -> None:
@@ -71,6 +74,7 @@ class LocalVoiceEngine:
     def status(self) -> dict[str, Any]:
         return {
             "enabled": self.cfg.enabled,
+            "pitwall_readout": self.cfg.pitwall_readout,
             "stt_loaded": self._whisper is not None,
             "stt_error": self.stt_error,
             "tts_loaded": self._piper is not None,
@@ -93,22 +97,63 @@ class LocalVoiceEngine:
         async with self._speak_lock:
             return await asyncio.to_thread(self._speak_sync, text)
 
-    def _speak_sync(self, text: str) -> bool:
-        if not self._ensure_piper():
+    def _synthesize_piper_wav(self, text: str) -> tuple[int, np.ndarray]:
+        wav_buf = io.BytesIO()
+        if hasattr(self._piper, "synthesize_wav"):
+            with wave.open(wav_buf, "wb") as wav_file:
+                self._piper.synthesize_wav(text, wav_file)
+        else:
+            sig = inspect.signature(self._piper.synthesize)
+            if len(sig.parameters) >= 2:
+                with wave.open(wav_buf, "wb") as wav_file:
+                    self._piper.synthesize(text, wav_file)
+            else:
+                chunks = list(self._piper.synthesize(text))
+                if not chunks:
+                    return 22050, np.zeros(0, dtype=np.float32)
+                sr = int(getattr(chunks[0], "sample_rate", 22050))
+                pcm = b"".join(getattr(c, "audio_int16_bytes", b"") for c in chunks)
+                samples = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
+                return sr, samples
+
+        wav_buf.seek(0)
+        with wave.open(wav_buf, "rb") as wav_in:
+            sr = wav_in.getframerate()
+            frames = wav_in.readframes(wav_in.getnframes())
+        samples = np.frombuffer(frames, dtype=np.int16).astype(np.float32) / 32768.0
+        return sr, samples
+
+    def _speak_windows_sapi(self, text: str) -> bool:
+        if sys.platform != "win32":
             return False
         try:
-            import sounddevice as sd
-
-            wav_buf = io.BytesIO()
-            with wave.open(wav_buf, "wb") as wav_file:
-                self._piper.synthesize(text, wav_file)
-            wav_buf.seek(0)
-            with wave.open(wav_buf, "rb") as wav_in:
-                sr = wav_in.getframerate()
-                frames = wav_in.readframes(wav_in.getnframes())
-            samples = np.frombuffer(frames, dtype=np.int16).astype(np.float32) / 32768.0
-            sd.play(samples, samplerate=sr, blocking=True)
+            safe_text = text.replace("'", "''")
+            ps = (
+                "Add-Type -AssemblyName System.Speech; "
+                "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+                f"$s.Speak('{safe_text}')"
+            )
+            subprocess.run(
+                ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
+                check=True,
+                timeout=15,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
             return True
-        except Exception as exc:
-            self.tts_error = str(exc)
+        except Exception:
             return False
+
+    def _speak_sync(self, text: str) -> bool:
+        if self._ensure_piper():
+            try:
+                import sounddevice as sd
+
+                sr, samples = self._synthesize_piper_wav(text)
+                if len(samples) > 0:
+                    sd.play(samples, samplerate=sr, blocking=True)
+                    return True
+            except Exception as exc:
+                self.tts_error = str(exc)
+
+        return self._speak_windows_sapi(text)

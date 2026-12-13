@@ -10,8 +10,8 @@ from backend.telemetry.models import VisionConfig
 
 class TelemetryConfig(BaseModel):
     source: str = "r3e_shm"  # "r3e_shm" or "replay"
-    poll_hz: int = 60
-    stream_hz: int = 15
+    poll_hz: int = 30
+    stream_hz: int = 10
     data_dir: str = "data"
     replay_file: str = ""
 
@@ -27,9 +27,10 @@ class AIConfig(BaseModel):
 
 class VoiceConfig(BaseModel):
     enabled: bool = True
-    stt_model: str = "small.en"
-    stt_device: str = "cuda"
-    stt_compute_type: str = "int8_float16"
+    pitwall_readout: bool = True
+    stt_model: str = "base.en"
+    stt_device: str = "cpu"
+    stt_compute_type: str = "int8"
     piper_model_path: str = "models/en_US-lessac-medium.onnx"
     audio_sample_rate: int = 16000
     speak_on_straights_only: bool = True

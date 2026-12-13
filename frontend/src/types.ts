@@ -335,6 +335,8 @@ export interface LiveSnapshot {
   vision_history?: VisionEvaluation[];
   latest_corners: CornerMetrics[];
   completed_laps: LapSummary[];
+  live_trace?: DistanceSample[];
+  ref_trace?: DistanceSample[];
   track_path: TrackPoint[];
   ptt_active: boolean;
   radio_events?: RadioEvent[];
