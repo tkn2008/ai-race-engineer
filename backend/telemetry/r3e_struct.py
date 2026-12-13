@@ -399,17 +399,39 @@ class R3EShared(ctypes.Structure):
     ]
 
 
-def _decode_cstr(raw: bytes) -> str:
-    return raw.split(b"\x00", 1)[0].decode("utf-8", errors="replace").strip() or "Unknown"
+from backend.telemetry.models import (
+    RawConditionsData,
+    RawDriverEntry,
+    TelemetryBundle,
+    TelemetryFrame,
+    WheelArray,
+)
+
+
+def _decode_cstr(raw: bytes, fallback: str = "Unknown") -> str:
+    return raw.split(b"\x00", 1)[0].decode("utf-8", errors="replace").strip() or fallback
 
 
 def _clamp01(v: float) -> float:
     return max(0.0, min(1.0, v)) if v >= 0.0 else 0.0
 
 
-def _wheel_from_seq(seq, default: float = 0.0) -> WheelArray:
-    vals = [float(seq[i]) if float(seq[i]) > -900 else default for i in range(4)]
+def _wheel_from_seq(seq, default: float = 0.0, allow_negative: bool = False) -> WheelArray:
+    if allow_negative:
+        vals = [float(seq[i]) if float(seq[i]) > -900.0 else default for i in range(4)]
+    else:
+        vals = [float(seq[i]) if float(seq[i]) >= 0.0 else default for i in range(4)]
     return WheelArray(fl=vals[0], fr=vals[1], rl=vals[2], rr=vals[3])
+
+
+def _penalties_dict(p: R3ECutTrackPenalties) -> dict[str, float]:
+    return {
+        "drive_through": float(p.drive_through),
+        "stop_and_go": float(p.stop_and_go),
+        "pit_stop": float(p.pit_stop),
+        "time_deduction": float(p.time_deduction),
+        "slow_down": float(p.slow_down),
+    }
 
 
 def shared_to_telemetry_frame(shared: R3EShared, timestamp: float) -> TelemetryFrame:
@@ -435,6 +457,22 @@ def shared_to_telemetry_frame(shared: R3EShared, timestamp: float) -> TelemetryF
     if time_delta_best <= -999.0:
         time_delta_best = 0.0
 
+    # G-force fallback: if player.local_g_force is zeroed/unavailable, derive from local_acceleration / 9.81
+    lat_g = float(shared.player.local_g_force.x)
+    long_g = float(shared.player.local_g_force.z)
+    vert_g = float(shared.player.local_g_force.y)
+    if lat_g == 0.0 and long_g == 0.0 and vert_g == 0.0:
+        ax = float(shared.player.local_acceleration.x) or float(shared.local_acceleration.x)
+        ay = float(shared.player.local_acceleration.y) or float(shared.local_acceleration.y)
+        az = float(shared.player.local_acceleration.z) or float(shared.local_acceleration.z)
+        if abs(ax) > 0.01 or abs(ay) > 0.01 or abs(az) > 0.01:
+            lat_g = ax / 9.80665
+            vert_g = ay / 9.80665
+            long_g = az / 9.80665
+
+    tire_wear_avail = any(float(shared.tire_wear[i]) >= 0.0 for i in range(4)) and shared.tire_wear_active != 0
+    fuel_avail = float(shared.fuel_left) >= 0.0 and float(shared.fuel_capacity) > 0.0 and shared.fuel_use_active != 0
+
     return TelemetryFrame(
         timestamp=timestamp,
         track_name=_decode_cstr(shared.track_name),
@@ -447,7 +485,7 @@ def shared_to_telemetry_frame(shared: R3EShared, timestamp: float) -> TelemetryF
         in_pitlane=bool(shared.in_pitlane == 1),
         completed_laps=completed_laps,
         lap_number=completed_laps + 1,
-        current_lap_valid=bool(shared.current_lap_valid != 0),
+        current_lap_valid=bool(shared.current_lap_valid == 1),
         lap_time_current=max(0.0, float(shared.lap_time_current_self)),
         lap_time_previous=float(shared.lap_time_previous_self),
         lap_time_best=float(shared.lap_time_best_self),
@@ -469,12 +507,11 @@ def shared_to_telemetry_frame(shared: R3EShared, timestamp: float) -> TelemetryF
         max_rpm=max(1000.0, float(shared.max_engine_rps) * rps_to_rpm),
         abs_active=bool(shared.aid_settings.abs == 5),
         tc_active=bool(shared.aid_settings.tc == 5),
-        # R3E local_g_force is already in g's (+X = left, +Y = up, +Z = back); if unavailable fallback to local_acceleration / 9.81
-        lat_g=float(shared.player.local_g_force.x),
-        long_g=float(shared.player.local_g_force.z),
-        vert_g=float(shared.player.local_g_force.y),
+        lat_g=lat_g,
+        long_g=long_g,
+        vert_g=vert_g,
         yaw_rate=float(shared.player.local_angular_velocity.y),
-        suspension_deflection=_wheel_from_seq(shared.player.suspension_deflection),
+        suspension_deflection=_wheel_from_seq(shared.player.suspension_deflection, allow_negative=True),
         ride_height=_wheel_from_seq(shared.player.ride_height),
         tire_temp_inner=WheelArray(
             fl=_tire_temp_idx(0, "current_temp", 2),
@@ -529,4 +566,162 @@ def shared_to_telemetry_frame(shared: R3EShared, timestamp: float) -> TelemetryF
         number_of_laps=int(shared.number_of_laps),
         yellow_flag=bool(shared.flags.yellow == 1),
         blue_flag=bool(shared.flags.blue == 1),
+        # Additive v2 fields
+        player_name=_decode_cstr(shared.player_name, fallback=""),
+        player_slot_id=int(shared.vehicle_info.slot_id),
+        player_user_id=int(shared.vehicle_info.user_id),
+        player_class_id=int(shared.vehicle_info.class_id),
+        player_model_id=int(shared.vehicle_info.model_id),
+        position_class=max(1, int(shared.position_class)),
+        track_sector=max(1, int(shared.track_sector)) if shared.track_sector > 0 else 1,
+        lap_valid_state=int(shared.lap_valid_state),
+        tire_wear_available=tire_wear_avail,
+        fuel_available=fuel_avail,
+        game_in_replay=bool(shared.game_in_replay == 1),
+        in_garage=bool(shared.game_player_in_garage == 1),
+        game_using_vr=bool(shared.game_using_vr == 1),
+        pit_limiter=bool(shared.pit_limiter == 1),
+        headlights=int(shared.headlights),
+        tire_grip=_wheel_from_seq(shared.tire_grip, default=1.0),
+        tire_dirt=_wheel_from_seq(shared.tire_dirt, default=0.0),
+        tire_flatspot=[bool(shared.tire_flatspot[i] == 1) for i in range(4)],
+        tire_on_mtrl=[int(shared.tire_on_mtrl[i]) for i in range(4)],
+        lap_time_delta_leader=float(shared.lap_time_delta_leader),
+        lap_time_delta_leader_class=float(shared.lap_time_delta_leader_class),
+    )
+
+
+def extract_raw_rivals(shared: R3EShared) -> list[RawDriverEntry]:
+    count = max(0, min(R3E_NUM_DRIVERS_MAX, int(shared.num_cars)))
+    entries: list[RawDriverEntry] = []
+    for i in range(count):
+        d = shared.all_drivers_data_1[i]
+        slot_id = int(d.driver_info.slot_id)
+        if slot_id < 0:
+            continue
+        entries.append(
+            RawDriverEntry(
+                slot_id=slot_id,
+                user_id=int(d.driver_info.user_id),
+                driver_name=_decode_cstr(d.driver_info.name),
+                car_number=int(d.driver_info.car_number),
+                class_id=int(d.driver_info.class_id),
+                model_id=int(d.driver_info.model_id),
+                place=int(d.place),
+                place_class=int(d.place_class),
+                finish_status=int(d.finish_status),
+                lap_distance=max(0.0, float(d.lap_distance)),
+                lap_distance_fraction=max(0.0, min(1.0, float(d.lap_distance_fraction))),
+                pos_x=float(d.position.x),
+                pos_y=float(d.position.y),
+                pos_z=float(d.position.z),
+                track_sector=int(d.track_sector),
+                completed_laps=max(0, int(d.completed_laps)),
+                current_lap_valid=int(d.current_lap_valid),
+                lap_time_current_self=float(d.lap_time_current_self),
+                sector_time_current_self=[float(d.sector_time_current_self[j]) for j in range(3)],
+                sector_time_previous_self=[float(d.sector_time_previous_self[j]) for j in range(3)],
+                sector_time_best_self=[float(d.sector_time_best_self[j]) for j in range(3)],
+                time_delta_front=float(d.time_delta_front),
+                time_delta_behind=float(d.time_delta_behind),
+                pitstop_status=int(d.pitstop_status),
+                in_pitlane=int(d.in_pitlane),
+                num_pitstops=max(0, int(d.num_pitstops)),
+                car_speed_mps=max(0.0, float(d.car_speed)),
+                tire_type_front=int(d.tire_type_front),
+                tire_type_rear=int(d.tire_type_rear),
+                tire_subtype_front=int(d.tire_subtype_front),
+                tire_subtype_rear=int(d.tire_subtype_rear),
+                drs_state=int(d.drs_state),
+                ptp_state=int(d.ptp_state),
+                virtual_energy=float(d.virtual_energy),
+                penalties=_penalties_dict(d.penalties),
+                penalty_type=int(d.penaltyType),
+                penalty_reason=int(d.penaltyReason),
+                engine_state=int(d.engineState),
+                rating=float(d.driver_info.rating),
+                reputation=float(d.driver_info.reputation),
+            )
+        )
+    return entries
+
+
+def extract_raw_conditions(shared: R3EShared) -> RawConditionsData:
+    return RawConditionsData(
+        flag_yellow=int(shared.flags.yellow),
+        flag_yellow_caused_it=int(shared.flags.yellowCausedIt),
+        flag_yellow_overtake=int(shared.flags.yellowOvertake),
+        flag_yellow_positions_gained=int(shared.flags.yellowPositionsGained),
+        sector_yellow=[int(shared.flags.sector_yellow[i]) for i in range(3)],
+        closest_yellow_distance_into_track=float(shared.flags.closest_yellow_distance_into_track),
+        flag_blue=int(shared.flags.blue),
+        flag_black=int(shared.flags.black),
+        flag_green=int(shared.flags.green),
+        flag_checkered=int(shared.flags.checkered),
+        flag_white=int(shared.flags.white),
+        flag_black_and_white=int(shared.flags.black_and_white),
+        game_mode=int(shared.game_mode),
+        session_type=int(shared.session_type),
+        session_phase=int(shared.session_phase),
+        session_iteration=int(shared.session_iteration),
+        session_length_format=int(shared.session_length_format),
+        session_time_duration=float(shared.session_time_duration),
+        session_time_remaining=float(shared.session_time_remaining),
+        number_of_laps=int(shared.number_of_laps),
+        start_lights=int(shared.start_lights),
+        start_mode=int(shared.start_mode),
+        session_pit_speed_limit_mps=float(shared.session_pit_speed_limit),
+        tire_wear_active=int(shared.tire_wear_active),
+        fuel_use_active=int(shared.fuel_use_active),
+        pit_window_status=int(shared.pit_window_status),
+        pit_window_start=int(shared.pit_window_start),
+        pit_window_end=int(shared.pit_window_end),
+        pit_state=int(shared.pit_state),
+        pit_action=int(shared.pit_action),
+        pit_min_duration_left=float(shared.pit_min_duration_left),
+        num_pitstops=int(shared.num_pitstops),
+        pit_limiter=int(shared.pit_limiter),
+        cut_track_warnings=int(shared.cut_track_warnings),
+        penalties=_penalties_dict(shared.penalties),
+        num_penalties=int(shared.num_penalties),
+        incident_points=int(shared.incident_points),
+        max_incident_points=int(shared.max_incident_points),
+        lap_valid_state=int(shared.lap_valid_state),
+        prev_lap_valid=int(shared.prev_lap_valid),
+        damage_engine=float(shared.car_damage.engine),
+        damage_transmission=float(shared.car_damage.transmission),
+        damage_aerodynamics=float(shared.car_damage.aerodynamics),
+        damage_suspension=float(shared.car_damage.suspension),
+        drs_equipped=int(shared.drs.equipped),
+        drs_available=int(shared.drs.available),
+        drs_num_activations_left=int(shared.drs.numActivationsLeft),
+        drs_engaged=int(shared.drs.engaged),
+        ptp_available=int(shared.push_to_pass.available),
+        ptp_engaged=int(shared.push_to_pass.engaged),
+        ptp_amount_left=int(shared.push_to_pass.amount_left),
+        water_left=float(shared.water_left),
+        tire_type_front=int(shared.tire_type_front),
+        tire_type_rear=int(shared.tire_type_rear),
+        tire_subtype_front=int(shared.tire_subtype_front),
+        tire_subtype_rear=int(shared.tire_subtype_rear),
+        tire_grip=_wheel_from_seq(shared.tire_grip, default=1.0),
+        tire_dirt=_wheel_from_seq(shared.tire_dirt, default=0.0),
+        tire_flatspot=[bool(shared.tire_flatspot[i] == 1) for i in range(4)],
+        tire_on_mtrl=[int(shared.tire_on_mtrl[i]) for i in range(4)],
+        headlights=int(shared.headlights),
+        formation_speed_limit=float(shared.formation_speed_limit),
+        formation_pace_floor=float(shared.formation_pace_floor),
+        start_corridor_lap_distance=float(shared.start_corridor_lap_distance),
+        formation_side=int(shared.formation_side),
+        formation_follow_slot_id=int(shared.formation_follow_slot_id),
+        pitlane_start_delay_remaining=float(shared.pitlane_start_delay_remaining),
+        start_penalty_pending=int(shared.start_penalty_pending),
+    )
+
+
+def shared_to_bundle(shared: R3EShared, timestamp: float) -> TelemetryBundle:
+    return TelemetryBundle(
+        frame=shared_to_telemetry_frame(shared, timestamp),
+        raw_rivals=extract_raw_rivals(shared),
+        raw_conditions=extract_raw_conditions(shared),
     )

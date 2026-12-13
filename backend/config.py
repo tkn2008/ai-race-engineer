@@ -5,6 +5,8 @@ import tomllib
 from pathlib import Path
 from pydantic import BaseModel, Field
 
+from backend.telemetry.models import VisionConfig
+
 
 class TelemetryConfig(BaseModel):
     source: str = "r3e_shm"  # "r3e_shm" or "replay"
@@ -48,6 +50,7 @@ class AppConfig(BaseModel):
     ai: AIConfig = Field(default_factory=AIConfig)
     voice: VoiceConfig = Field(default_factory=VoiceConfig)
     ptt: PTTConfig = Field(default_factory=PTTConfig)
+    vision: VisionConfig = Field(default_factory=VisionConfig)
     server: ServerConfig = Field(default_factory=ServerConfig)
 
 
@@ -63,6 +66,8 @@ def load_config(config_path: str | Path | None = None) -> AppConfig:
         cfg.telemetry.source = env_source
     if env_model := os.environ.get("OLLAMA_MODEL"):
         cfg.ai.model = env_model
+    if env_vision_model := os.environ.get("OLLAMA_VISION_MODEL"):
+        cfg.vision.model = env_vision_model
     if env_data_dir := os.environ.get("RACE_ENGINEER_DATA_DIR"):
         cfg.telemetry.data_dir = env_data_dir
     return cfg

@@ -8,7 +8,7 @@ if (-not (Test-Path ".venv")) {
 
 .\.venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
-pip install -e ".[voice,parquet]"
+pip install -e ".[voice,parquet,vision]"
 
 if (-not (Test-Path "config.toml")) {
     Copy-Item "config.example.toml" "config.toml"
@@ -36,6 +36,8 @@ if (Get-Command npm -ErrorAction SilentlyContinue) {
 if (Get-Command ollama -ErrorAction SilentlyContinue) {
     Write-Host "Pulling default local Ollama model (qwen2.5:7b)..." -ForegroundColor Yellow
     ollama pull qwen2.5:7b
+    Write-Host "Pulling local Ollama Vision model (qwen2.5vl:7b) for RaceRoom-only driving line coaching..." -ForegroundColor Yellow
+    ollama pull qwen2.5vl:7b
 } else {
     Write-Host "Ollama not detected. Install from https://ollama.com/download and run: ollama pull qwen2.5:7b" -ForegroundColor Yellow
 }

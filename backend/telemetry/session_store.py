@@ -12,6 +12,7 @@ from backend.telemetry.models import (
     LapSummary,
     RadioEvent,
     TelemetryFrame,
+    VisionEvaluation,
     WheelArray,
 )
 
@@ -142,11 +143,27 @@ class SessionStore:
                     timestamp REAL NOT NULL,
                     speaker TEXT NOT NULL,
                     priority TEXT NOT NULL,
+                    category TEXT NOT NULL DEFAULT 'strategy',
                     lap_number INTEGER NOT NULL,
                     text TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS vision_observations (
+                    id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL,
+                    timestamp REAL NOT NULL,
+                    trigger TEXT NOT NULL,
+                    lap_number INTEGER NOT NULL,
+                    lap_distance_m REAL NOT NULL,
+                    corner_name TEXT,
+                    driving_score INTEGER,
+                    driving_line_rating TEXT NOT NULL,
+                    evaluation_json TEXT NOT NULL
+                );
                 """
             )
+            cols = {r["name"] for r in conn.execute("PRAGMA table_info(radio_events)").fetchall()}
+            if "category" not in cols:
+                conn.execute("ALTER TABLE radio_events ADD COLUMN category TEXT NOT NULL DEFAULT 'strategy'")
 
     def create_session(
         self,
@@ -206,10 +223,19 @@ class SessionStore:
             conn.execute(
                 """
                 INSERT OR REPLACE INTO radio_events
-                (id, session_id, timestamp, speaker, priority, lap_number, text)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                (id, session_id, timestamp, speaker, priority, category, lap_number, text)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (event.id, session_id, event.timestamp, event.speaker, event.priority.value, event.lap_number, event.text),
+                (
+                    event.id,
+                    session_id,
+                    event.timestamp,
+                    event.speaker,
+                    event.priority.value,
+                    event.category,
+                    event.lap_number,
+                    event.text,
+                ),
             )
 
     def list_sessions(self) -> list[dict]:
@@ -252,11 +278,42 @@ class SessionStore:
                     timestamp=r["timestamp"],
                     speaker=r["speaker"],
                     priority=r["priority"],
+                    category=r["category"] if "category" in r.keys() and r["category"] else "strategy",
                     text=r["text"],
                     lap_number=r["lap_number"],
                 )
                 for r in reversed(rows)
             ]
+
+    def save_vision_observation(self, session_id: str, ev: VisionEvaluation) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO vision_observations
+                (id, session_id, timestamp, trigger, lap_number, lap_distance_m, corner_name, driving_score, driving_line_rating, evaluation_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    ev.id,
+                    session_id,
+                    ev.timestamp,
+                    ev.trigger,
+                    ev.lap_number,
+                    ev.lap_distance_m,
+                    ev.corner_name,
+                    ev.driving_score,
+                    ev.driving_line_rating,
+                    ev.model_dump_json(),
+                ),
+            )
+
+    def get_vision_observations(self, session_id: str, limit: int = 20) -> list[VisionEvaluation]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT evaluation_json FROM vision_observations WHERE session_id = ? ORDER BY timestamp DESC LIMIT ?",
+                (session_id, limit),
+            ).fetchall()
+            return [VisionEvaluation.model_validate_json(r["evaluation_json"]) for r in rows]
 
 
 def summarize_wheel_temps(frames: list[TelemetryFrame]) -> WheelArray:

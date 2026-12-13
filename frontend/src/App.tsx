@@ -1,79 +1,37 @@
-import React, { useEffect, useState } from 'react';
-import { Activity, LineChart, MessageSquare } from 'lucide-react';
+import React, { useState } from 'react';
+import { Activity, Eye, LineChart, MessageSquare, ShieldCheck, ShieldOff } from 'lucide-react';
+import { askRadio } from './api/client';
+import { ChatMsg, DebriefChat } from './components/DebriefChat';
 import { LivePitWall } from './components/LivePitWall';
 import { TraceAnalysis } from './components/TraceAnalysis';
-import { DebriefChat } from './components/DebriefChat';
-import { LiveSnapshot, RadioEvent } from './types';
-
-const INITIAL_SNAPSHOT: LiveSnapshot = {
-  session_id: null,
-  frame: null,
-  strategy: {
-    mode: 'MANAGE',
-    headline: 'Connecting to telemetry stream...',
-    reasons: [],
-    fuel_left_l: 0,
-    fuel_per_lap_l: 0,
-    laps_remaining_on_fuel: 0,
-    fuel_save_target_l_per_lap: 0,
-    tire_wear_pct: { fl: 100, fr: 100, rl: 100, rr: 100 },
-    tire_deg_pct_per_lap: { fl: 0, fr: 0, rl: 0, rr: 0 },
-    tire_temp_status: {},
-    gap_front_s: null,
-    gap_front_trend_s_per_lap: null,
-    gap_behind_s: null,
-    gap_behind_trend_s_per_lap: null,
-  },
-  latest_corners: [],
-  completed_laps: [],
-  track_path: [],
-  ptt_active: false,
-};
+import { VisionCoachPanel } from './components/VisionCoachPanel';
+import { useRaceEngineerStream } from './hooks/useRaceEngineerStream';
 
 export function App() {
-  const [tab, setTab] = useState<'live' | 'traces' | 'debrief'>('live');
-  const [snapshot, setSnapshot] = useState<LiveSnapshot>(INITIAL_SNAPSHOT);
-  const [radioFeed, setRadioFeed] = useState<RadioEvent[]>([]);
-  const [wsConnected, setWsConnected] = useState(false);
+  const [tab, setTab] = useState<'live' | 'traces' | 'vision' | 'debrief'>('live');
+  const {
+    snapshot,
+    radioFeed,
+    visionStatus,
+    setVisionStatus,
+    visionHistory,
+    addVisionEvaluation,
+    wsConnected,
+  } = useRaceEngineerStream();
 
-  useEffect(() => {
-    fetch('/api/state')
-      .then((r) => r.json())
-      .then((data) => {
-        setSnapshot(data);
-        if (data.radio_events) setRadioFeed(data.radio_events);
-      })
-      .catch(() => {});
-
-    const proto = window.location.protocol === 'https:' ? 'wss' : 'ws';
-    const ws = new WebSocket(`${proto}://${window.location.host}/ws/live`);
-    ws.onopen = () => setWsConnected(true);
-    ws.onclose = () => setWsConnected(false);
-    ws.onmessage = (ev) => {
-      try {
-        const msg = JSON.parse(ev.data);
-        if (msg.type === 'telemetry') {
-          setSnapshot(msg);
-          if (msg.radio_events) setRadioFeed(msg.radio_events);
-        } else if (msg.type === 'radio' && msg.event) {
-          setRadioFeed((prev) => [...prev.slice(-59), msg.event]);
-        } else if (msg.type === 'ptt') {
-          setSnapshot((prev) => ({ ...prev, ptt_active: Boolean(msg.active) }));
-        }
-      } catch {
-        // ignore malformed packets
-      }
-    };
-    return () => ws.close();
-  }, []);
+  const [debriefMessages, setDebriefMessages] = useState<ChatMsg[]>([
+    {
+      role: 'assistant',
+      content:
+        'Ready for your post-stint debrief. Ask where you lost time, how tire temps evolved, rival gaps, or driving-line observations.',
+    },
+  ]);
 
   const handleAskRadio = async (question: string) => {
-    await fetch('/api/radio/ask', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ question }),
-    });
+    await askRadio(question);
   };
+
+  const guardAllowed = Boolean(visionStatus?.capture_allowed);
 
   return (
     <div className="app-shell">
@@ -94,12 +52,26 @@ export function App() {
           <button className={`tab-btn ${tab === 'traces' ? 'active' : ''}`} onClick={() => setTab('traces')}>
             <LineChart size={15} /> Lap Traces
           </button>
+          <button className={`tab-btn ${tab === 'vision' ? 'active' : ''}`} onClick={() => setTab('vision')}>
+            <Eye size={15} /> AI Vision
+          </button>
           <button className={`tab-btn ${tab === 'debrief' ? 'active' : ''}`} onClick={() => setTab('debrief')}>
             <MessageSquare size={15} /> Stint Debrief
           </button>
         </nav>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <span
+            className="badge"
+            style={{
+              background: guardAllowed ? '#052e16' : '#1e293b',
+              color: guardAllowed ? '#86efac' : '#94a3b8',
+            }}
+            title={visionStatus?.guard_reason || 'RaceRoom-only Vision Guard'}
+          >
+            {guardAllowed ? <ShieldCheck size={12} /> : <ShieldOff size={12} />}
+            {visionStatus ? `VISION: ${visionStatus.guard_state}` : 'VISION: OFF'}
+          </span>
           <span
             className="badge"
             style={{
@@ -113,9 +85,34 @@ export function App() {
       </header>
 
       <main className="main-content">
-        {tab === 'live' && <LivePitWall snapshot={snapshot} radioFeed={radioFeed} onAskRadio={handleAskRadio} />}
+        {tab === 'live' && (
+          <LivePitWall
+            snapshot={snapshot}
+            radioFeed={radioFeed}
+            visionStatus={visionStatus}
+            visionHistory={visionHistory}
+            onAskRadio={handleAskRadio}
+            onVisionStatusChange={setVisionStatus}
+            onNewVisionEvaluation={addVisionEvaluation}
+          />
+        )}
         {tab === 'traces' && <TraceAnalysis sessionId={snapshot.session_id} laps={snapshot.completed_laps} />}
-        {tab === 'debrief' && <DebriefChat sessionId={snapshot.session_id} laps={snapshot.completed_laps} />}
+        {tab === 'vision' && (
+          <VisionCoachPanel
+            status={visionStatus}
+            history={visionHistory}
+            onStatusChange={setVisionStatus}
+            onNewEvaluation={addVisionEvaluation}
+          />
+        )}
+        {tab === 'debrief' && (
+          <DebriefChat
+            sessionId={snapshot.session_id}
+            laps={snapshot.completed_laps}
+            messages={debriefMessages}
+            setMessages={setDebriefMessages}
+          />
+        )}
       </main>
     </div>
   );

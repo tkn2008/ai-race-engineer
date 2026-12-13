@@ -1,24 +1,22 @@
 import React, { useState } from 'react';
 import { MessageSquare } from 'lucide-react';
+import { sendDebriefChat } from '../api/client';
 import { LapSummary } from '../types';
+
+export interface ChatMsg {
+  role: 'user' | 'assistant';
+  content: string;
+  usedOllama?: boolean;
+}
 
 interface Props {
   sessionId: string | null;
   laps: LapSummary[];
+  messages: ChatMsg[];
+  setMessages: React.Dispatch<React.SetStateAction<ChatMsg[]>>;
 }
 
-interface ChatMsg {
-  role: 'user' | 'assistant';
-  content: string;
-}
-
-export const DebriefChat: React.FC<Props> = ({ sessionId, laps }) => {
-  const [messages, setMessages] = useState<ChatMsg[]>([
-    {
-      role: 'assistant',
-      content: 'Ready for your post-stint debrief. Ask where you lost time, how tire temps evolved, or what to adjust next stint.',
-    },
-  ]);
+export const DebriefChat: React.FC<Props> = ({ sessionId, laps, messages, setMessages }) => {
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
 
@@ -30,15 +28,13 @@ export const DebriefChat: React.FC<Props> = ({ sessionId, laps }) => {
     setInput('');
     setLoading(true);
     try {
-      const res = await fetch('/api/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ session_id: sessionId, messages: nextMsgs }),
-      });
-      const data = await res.json();
-      setMessages([...nextMsgs, { role: 'assistant', content: data.reply }]);
+      const data = await sendDebriefChat(
+        sessionId,
+        nextMsgs.map((m) => ({ role: m.role, content: m.content }))
+      );
+      setMessages([...nextMsgs, { role: 'assistant', content: data.reply, usedOllama: Boolean(data.used_ollama) }]);
     } catch {
-      setMessages([...nextMsgs, { role: 'assistant', content: 'Failed to reach backend debrief API.' }]);
+      setMessages([...nextMsgs, { role: 'assistant', content: 'Failed to reach backend debrief API.', usedOllama: false }]);
     } finally {
       setLoading(false);
     }
@@ -66,7 +62,8 @@ export const DebriefChat: React.FC<Props> = ({ sessionId, laps }) => {
           {[
             'Where am I losing the most time compared to my best lap?',
             'How are my tire temperatures and degradation looking across the stint?',
-            'Should I push harder or conserve tires and fuel on the next stint?',
+            'Analyze my rival battles, closing rates, and pit strategy.',
+            'Summarize my driving line and apex consistency from AI Vision.',
           ].map((prompt) => (
             <button key={prompt} className="btn" style={{ textAlign: 'left' }} onClick={() => sendMessage(prompt)}>
               {prompt}
@@ -93,6 +90,11 @@ export const DebriefChat: React.FC<Props> = ({ sessionId, laps }) => {
                 fontSize: 13,
               }}
             >
+              {m.role === 'assistant' && m.usedOllama !== undefined && (
+                <div style={{ fontSize: 10, color: m.usedOllama ? '#4ade80' : '#f59e0b', marginBottom: 4, fontWeight: 700 }}>
+                  {m.usedOllama ? 'OLLAMA AI' : 'DETERMINISTIC FALLBACK'}
+                </div>
+              )}
               {m.content}
             </div>
           ))}
@@ -109,7 +111,7 @@ export const DebriefChat: React.FC<Props> = ({ sessionId, laps }) => {
             style={{ flex: 1 }}
             value={input}
             onChange={(e) => setInput(e.target.value)}
-            placeholder="Ask about braking points, tire deg, strategy..."
+            placeholder="Ask about braking points, rivals, vision line, strategy..."
           />
           <button className="btn btn-primary" type="submit" disabled={loading}>
             {loading ? 'Thinking...' : 'Ask'}

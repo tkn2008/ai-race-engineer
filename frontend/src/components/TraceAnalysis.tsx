@@ -34,6 +34,12 @@ export const TraceAnalysis: React.FC<Props> = ({ sessionId, laps }) => {
   const [refLapNum, setRefLapNum] = useState<number | null>(null);
 
   useEffect(() => {
+    setSelectedLap(null);
+    setSamples([]);
+    setRefSamples([]);
+  }, [sessionId]);
+
+  useEffect(() => {
     if (laps.length > 0 && selectedLap === null) {
       setSelectedLap(laps[laps.length - 1].lap_number);
     }

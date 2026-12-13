@@ -1,11 +1,18 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Mic, Radio, Fuel, Gauge, AlertTriangle } from 'lucide-react';
-import { LiveSnapshot, RadioEvent, StrategyMode } from '../types';
+import { LiveSnapshot, RadioEvent, StrategyMode, VisionEvaluation, VisionStatus } from '../types';
+import { RivalsPanel } from './RivalsPanel';
+import { TrackConditionsPanel } from './TrackConditionsPanel';
+import { VisionCoachPanel } from './VisionCoachPanel';
 
 interface Props {
   snapshot: LiveSnapshot;
   radioFeed: RadioEvent[];
+  visionStatus: VisionStatus | null;
+  visionHistory: VisionEvaluation[];
   onAskRadio: (question: string) => Promise<void>;
+  onVisionStatusChange: (s: VisionStatus) => void;
+  onNewVisionEvaluation: (ev: VisionEvaluation) => void;
 }
 
 const MODE_COLORS: Record<StrategyMode, { bg: string; border: string; text: string }> = {
@@ -22,9 +29,24 @@ function fmtLap(sec: number): string {
   return `${m}:${s.toFixed(3).padStart(6, '0')}`;
 }
 
-export const LivePitWall: React.FC<Props> = ({ snapshot, radioFeed, onAskRadio }) => {
+export const LivePitWall: React.FC<Props> = ({
+  snapshot,
+  radioFeed,
+  visionStatus,
+  visionHistory,
+  onAskRadio,
+  onVisionStatusChange,
+  onNewVisionEvaluation,
+}) => {
   const [question, setQuestion] = useState('');
   const [sending, setSending] = useState(false);
+  const radioScrollRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (radioScrollRef.current) {
+      radioScrollRef.current.scrollTop = radioScrollRef.current.scrollHeight;
+    }
+  }, [radioFeed]);
 
   const frame = snapshot.frame;
   const strat = snapshot.strategy;
@@ -37,12 +59,14 @@ export const LivePitWall: React.FC<Props> = ({ snapshot, radioFeed, onAskRadio }
     try {
       await onAskRadio(trimmed);
       setQuestion('');
+    } catch {
+      // keep question text so user can retry
     } finally {
       setSending(false);
     }
   };
 
-  // Normalize track map SVG bounds
+  // Aspect-ratio-preserving Track Map SVG with rival dots
   const pts = snapshot.track_path;
   let trackSvg = null;
   if (pts.length > 5) {
@@ -52,18 +76,31 @@ export const LivePitWall: React.FC<Props> = ({ snapshot, radioFeed, onAskRadio }
     const maxX = Math.max(...xs);
     const minZ = Math.min(...zs);
     const maxZ = Math.max(...zs);
-    const pad = 25;
-    const w = Math.max(10, maxX - minX);
-    const h = Math.max(10, maxZ - minZ);
-    const mapX = (x: number) => pad + ((x - minX) / w) * (240 - 2 * pad);
-    const mapY = (z: number) => pad + ((z - minZ) / h) * (160 - 2 * pad);
+    const pad = 18;
+    const rawW = Math.max(10, maxX - minX);
+    const rawH = Math.max(10, maxZ - minZ);
+    const scale = Math.min((240 - 2 * pad) / rawW, (160 - 2 * pad) / rawH);
+    const offX = (240 - rawW * scale) / 2;
+    const offY = (160 - rawH * scale) / 2;
+    const mapX = (x: number) => offX + (x - minX) * scale;
+    const mapY = (z: number) => offY + (z - minZ) * scale;
     const dPath = pts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${mapX(p.x).toFixed(1)} ${mapY(p.z).toFixed(1)}`).join(' ') + ' Z';
+    const rivalDots = (snapshot.rivals?.standings || []).filter((r) => !r.is_player);
+
     trackSvg = (
       <svg viewBox="0 0 240 160" style={{ width: '100%', height: 160, background: '#0b111c', borderRadius: 8 }}>
         <path d={dPath} fill="none" stroke="#334155" strokeWidth="5" strokeLinejoin="round" />
-        {frame && (
-          <circle cx={mapX(frame.pos_x)} cy={mapY(frame.pos_z)} r="6" fill="#38bdf8" stroke="#ffffff" strokeWidth="2" />
-        )}
+        {rivalDots.map((r) => (
+          <circle
+            key={r.slot_id}
+            cx={mapX(r.pos_x)}
+            cy={mapY(r.pos_z)}
+            r="3.5"
+            fill={r.same_class ? '#f59e0b' : '#94a3b8'}
+            opacity="0.9"
+          />
+        ))}
+        {frame && <circle cx={mapX(frame.pos_x)} cy={mapY(frame.pos_z)} r="6" fill="#38bdf8" stroke="#ffffff" strokeWidth="2" />}
       </svg>
     );
   }
@@ -98,28 +135,21 @@ export const LivePitWall: React.FC<Props> = ({ snapshot, radioFeed, onAskRadio }
       >
         <div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <span
-              className="badge mono"
-              style={{ background: modeStyle.border, color: '#090d14', fontSize: 13 }}
-            >
+            <span className="badge mono" style={{ background: modeStyle.border, color: '#090d14', fontSize: 13 }}>
               {strat.mode}
             </span>
             <span style={{ fontSize: 17, fontWeight: 700, color: modeStyle.text }}>{strat.headline}</span>
           </div>
-          {strat.reasons.length > 0 && (
-            <div style={{ marginTop: 6, fontSize: 13, color: '#cbd5e1' }}>
-              {strat.reasons.join('  •  ')}
-            </div>
-          )}
+          {strat.reasons.length > 0 && <div style={{ marginTop: 6, fontSize: 13, color: '#cbd5e1' }}>{strat.reasons.join('  •  ')}</div>}
         </div>
         <div className="mono" style={{ display: 'flex', gap: 20, fontSize: 13 }}>
           <div>
             <div style={{ color: '#94a3b8', fontSize: 11 }}>GAP AHEAD</div>
-            <div style={{ fontWeight: 700 }}>{strat.gap_front_s !== null ? `+${strat.gap_front_s.toFixed(2)}s` : '--'}</div>
+            <div style={{ fontWeight: 700 }}>{strat.gap_front_s !== null ? `-${strat.gap_front_s.toFixed(2)}s` : '--'}</div>
           </div>
           <div>
             <div style={{ color: '#94a3b8', fontSize: 11 }}>GAP BEHIND</div>
-            <div style={{ fontWeight: 700 }}>{strat.gap_behind_s !== null ? `-${strat.gap_behind_s.toFixed(2)}s` : '--'}</div>
+            <div style={{ fontWeight: 700 }}>{strat.gap_behind_s !== null ? `+${strat.gap_behind_s.toFixed(2)}s` : '--'}</div>
           </div>
           <div>
             <div style={{ color: '#94a3b8', fontSize: 11 }}>POSITION</div>
@@ -128,8 +158,8 @@ export const LivePitWall: React.FC<Props> = ({ snapshot, radioFeed, onAskRadio }
         </div>
       </div>
 
+      {/* Primary Row: Car Inputs, Tires/Fuel/Map, Radio */}
       <div className="grid-3">
-        {/* Live Car Inputs & Timing */}
         <div className="panel">
           <div className="panel-title" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <Gauge size={14} /> Live Timing & Inputs
@@ -165,7 +195,7 @@ export const LivePitWall: React.FC<Props> = ({ snapshot, radioFeed, onAskRadio }
                 <div style={{ background: '#0b111c', padding: '10px 16px', borderRadius: 8, textAlign: 'center', minWidth: 74 }}>
                   <div style={{ fontSize: 11, color: '#94a3b8' }}>GEAR</div>
                   <div className="mono" style={{ fontSize: 28, fontWeight: 800, color: '#38bdf8' }}>
-                    {frame.gear === 0 ? 'N' : frame.gear < 0 ? 'R' : frame.gear}
+                    {frame.gear <= -2 ? '--' : frame.gear === -1 ? 'R' : frame.gear === 0 ? 'N' : frame.gear}
                   </div>
                 </div>
                 <div style={{ flex: 1 }}>
@@ -178,7 +208,6 @@ export const LivePitWall: React.FC<Props> = ({ snapshot, radioFeed, onAskRadio }
                 </div>
               </div>
 
-              {/* Pedal Bars */}
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                 <div>
                   <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, marginBottom: 2 }}>
@@ -201,13 +230,10 @@ export const LivePitWall: React.FC<Props> = ({ snapshot, radioFeed, onAskRadio }
               </div>
             </>
           ) : (
-            <div style={{ color: '#94a3b8', fontSize: 14, padding: '24px 0' }}>
-              Waiting for RaceRoom telemetry frames...
-            </div>
+            <div style={{ color: '#94a3b8', fontSize: 14, padding: '24px 0' }}>Waiting for RaceRoom telemetry frames...</div>
           )}
         </div>
 
-        {/* Tires, Brakes & Fuel */}
         <div className="panel">
           <div className="panel-title" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <Fuel size={14} /> Tires, Brakes & Fuel
@@ -253,7 +279,6 @@ export const LivePitWall: React.FC<Props> = ({ snapshot, radioFeed, onAskRadio }
           {trackSvg && <div style={{ marginTop: 12 }}>{trackSvg}</div>}
         </div>
 
-        {/* Two-Way Race Engineer Radio */}
         <div className="panel" style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
           <div className="panel-title" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
             <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -270,11 +295,12 @@ export const LivePitWall: React.FC<Props> = ({ snapshot, radioFeed, onAskRadio }
             </span>
           </div>
 
-          <div style={{ flex: 1, minHeight: 210, maxHeight: 300, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 10 }}>
+          <div
+            ref={radioScrollRef}
+            style={{ flex: 1, minHeight: 200, maxHeight: 290, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 10 }}
+          >
             {radioFeed.length === 0 ? (
-              <div style={{ color: '#64748b', fontSize: 13 }}>
-                Proactive alerts & PTT voice transcripts appear here.
-              </div>
+              <div style={{ color: '#64748b', fontSize: 13 }}>Proactive alerts & PTT voice transcripts appear here.</div>
             ) : (
               radioFeed.map((ev) => (
                 <div
@@ -288,6 +314,7 @@ export const LivePitWall: React.FC<Props> = ({ snapshot, radioFeed, onAskRadio }
                 >
                   <div style={{ fontSize: 11, color: '#94a3b8', marginBottom: 2 }}>
                     {ev.speaker === 'driver' ? 'DRIVER' : 'RACE ENGINEER'} · LAP {ev.lap_number}
+                    {ev.category ? ` · ${ev.category.toUpperCase()}` : ''}
                   </div>
                   <div style={{ fontSize: 13 }}>{ev.text}</div>
                 </div>
@@ -296,7 +323,7 @@ export const LivePitWall: React.FC<Props> = ({ snapshot, radioFeed, onAskRadio }
           </div>
 
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 8 }}>
-            {['Fuel status?', 'Tire temps?', 'Where am I losing time?'].map((q) => (
+            {['Fuel status?', 'Rivals?', 'Weather & flags?', 'How is my racing line?'].map((q) => (
               <button key={q} className="btn" style={{ fontSize: 11, padding: '4px 8px' }} onClick={() => submitRadio(q)}>
                 {q}
               </button>
@@ -321,6 +348,21 @@ export const LivePitWall: React.FC<Props> = ({ snapshot, radioFeed, onAskRadio }
               {sending ? '...' : 'Send'}
             </button>
           </form>
+        </div>
+      </div>
+
+      {/* Secondary Row: Rivals + Track Conditions & Vision */}
+      <div className="grid-2">
+        <RivalsPanel rivals={snapshot.rivals} />
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <TrackConditionsPanel conditions={snapshot.conditions} />
+          <VisionCoachPanel
+            compact
+            status={visionStatus}
+            history={visionHistory}
+            onStatusChange={onVisionStatusChange}
+            onNewEvaluation={onNewVisionEvaluation}
+          />
         </div>
       </div>
 
@@ -354,7 +396,8 @@ export const LivePitWall: React.FC<Props> = ({ snapshot, radioFeed, onAskRadio }
                       : '--'}
                   </td>
                   <td>
-                    {c.min_speed_kph.toFixed(0)} km/h ({c.min_speed_diff_kph >= 0 ? '+' : ''}{c.min_speed_diff_kph.toFixed(1)})
+                    {c.min_speed_kph.toFixed(0)} km/h ({c.min_speed_diff_kph >= 0 ? '+' : ''}
+                    {c.min_speed_diff_kph.toFixed(1)})
                   </td>
                   <td>
                     {c.entry_delta_s.toFixed(2)} / {c.mid_delta_s.toFixed(2)} / {c.exit_delta_s.toFixed(2)}s

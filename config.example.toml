@@ -37,6 +37,24 @@ keyboard_key = "v"
 # Optional controller/wheel button code from `inputs` (e.g. "BTN_TR", "BTN_THUMB", or "" to disable)
 gamepad_button = ""
 
+[vision]
+# Fail-closed RaceRoom-ONLY window capture + local Ollama Vision coaching
+enabled = false
+passive_enabled = false
+passive_interval_s = 15.0
+passive_on_track_only = true
+min_speed_kph = 25.0
+model = "qwen2.5vl:7b"
+allowed_processes = ["RRRE64.exe", "RRRE.exe"]
+require_foreground = true
+max_image_width = 1024
+jpeg_quality = 80
+keep_alive = "2m"
+timeout_s = 15.0
+save_frames_to_disk = false
+speak_passive_insights = false
+passive_radio_cooldown_s = 60.0
+
 [server]
 host = "127.0.0.1"
 port = 8000

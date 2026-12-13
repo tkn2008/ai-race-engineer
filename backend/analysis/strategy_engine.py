@@ -37,7 +37,9 @@ class StrategyEngine:
         self._lap_start_wear: WheelArray | None = None
         self.state = StrategyState()
 
-    def update(self, frame: TelemetryFrame) -> tuple[StrategyState, list[StrategyAlert]]:
+    def update(
+        self, frame: TelemetryFrame, estimated_laps_remaining: float | None = None
+    ) -> tuple[StrategyState, list[StrategyAlert]]:
         alerts: list[StrategyAlert] = []
 
         if self._lap_start_fuel is None:
@@ -51,7 +53,7 @@ class StrategyEngine:
             if 0.2 <= fuel_used <= 15.0:
                 self._fuel_history.append(fuel_used)
 
-            if self._lap_start_wear is not None:
+            if self._lap_start_wear is not None and frame.tire_wear_available:
                 wear_delta = WheelArray(
                     fl=max(0.0, (self._lap_start_wear.fl - frame.tire_wear.fl) * 100.0),
                     fr=max(0.0, (self._lap_start_wear.fr - frame.tire_wear.fr) * 100.0),
@@ -74,17 +76,26 @@ class StrategyEngine:
             if self._fuel_history
             else max(0.5, frame.fuel_per_lap)
         )
-        laps_on_fuel = frame.fuel_left / max(0.25, fuel_per_lap)
+        laps_on_fuel = (frame.fuel_left / max(0.25, fuel_per_lap)) if frame.fuel_available else 999.0
 
-        # Fuel save target if race has known remaining laps
+        # Fuel save target if race has known remaining laps (lap-based or time-based estimate)
         fuel_save_target = 0.0
-        if frame.number_of_laps > 0:
-            laps_to_finish = max(0, frame.number_of_laps - frame.completed_laps)
-            if laps_to_finish > 0 and laps_on_fuel < laps_to_finish:
+        fuel_shortfall_severe = False
+        laps_to_finish: float | None = None
+        if frame.fuel_available:
+            if frame.number_of_laps > 0:
+                laps_to_finish = float(max(0, frame.number_of_laps - frame.completed_laps))
+            elif estimated_laps_remaining is not None and estimated_laps_remaining > 0:
+                laps_to_finish = estimated_laps_remaining
+
+            if laps_to_finish is not None and laps_to_finish > 0 and laps_on_fuel < laps_to_finish:
                 target_per_lap = frame.fuel_left / laps_to_finish
                 diff = fuel_per_lap - target_per_lap
                 if 0.05 < diff <= 0.45:
                     fuel_save_target = diff
+                elif diff > 0.45:
+                    fuel_save_target = 0.45
+                    fuel_shortfall_severe = True
 
         # Tire thermal status vs R3E compound windows
         temps = {
@@ -123,7 +134,7 @@ class StrategyEngine:
             rl=frame.tire_wear.rl * 100.0,
             rr=frame.tire_wear.rr * 100.0,
         )
-        min_wear = min(wear_pct.as_list())
+        min_wear = min(wear_pct.as_list()) if frame.tire_wear_available else 100.0
 
         gap_front = frame.time_delta_front if frame.time_delta_front > 0 else None
         gap_behind = frame.time_delta_behind if frame.time_delta_behind > 0 else None
@@ -143,7 +154,7 @@ class StrategyEngine:
         reasons: list[str] = []
         headline = "Maintain steady rhythm; tires and fuel nominal"
 
-        if laps_on_fuel <= 1.35 and not frame.in_pitlane:
+        if frame.fuel_available and laps_on_fuel <= 1.35 and not frame.in_pitlane:
             mode = StrategyMode.BOX
             headline = f"Box this lap — {laps_on_fuel:.1f} laps of fuel remaining"
             reasons.append(f"Fuel critically low ({frame.fuel_left:.1f}L left, {fuel_per_lap:.2f}L/lap)")
@@ -176,7 +187,16 @@ class StrategyEngine:
                         message=f"Conserve {', '.join(hot_wheels)} tires, temps approaching peak window.",
                     )
                 )
-            if fuel_save_target > 0.12:
+            if fuel_shortfall_severe:
+                reasons.append(f"Fuel short to finish (need +{fuel_save_target:.2f} L/lap save or pit)")
+                alerts.append(
+                    StrategyAlert(
+                        key="conserve_fuel",
+                        priority=RadioPriority.TACTICAL,
+                        message="Fuel short to finish, lift and coast or plan a pit stop.",
+                    )
+                )
+            elif fuel_save_target > 0.12:
                 reasons.append(f"Lift and coast to save {fuel_save_target:.2f} L/lap")
                 alerts.append(
                     StrategyAlert(

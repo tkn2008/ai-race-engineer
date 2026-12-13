@@ -1,18 +1,16 @@
 # AI Race Engineer for RaceRoom Racing Experience
 
-100% local, offline **AI Race Engineer** for **RaceRoom Racing Experience (R3E)** on Windows. Reads RaceRoom's `$R3E` shared memory directly at 60 Hz, runs deterministic physics & race-strategy analysis, serves a second-monitor **React Pit-Wall Dashboard**, and provides **two-way Push-to-Talk voice radio** + **post-stint AI debriefing** via local **Ollama**, **faster-whisper**, and **Piper TTS**.
+100% local, offline **AI Race Engineer** for **RaceRoom Racing Experience (R3E)** on Windows. Reads RaceRoom's `$R3E` shared memory (`v3.6`) directly at 60 Hz, tracks rivals and session/track conditions, optionally analyzes your **RaceRoom-only** window via local Ollama Vision, serves a second-monitor **React Pit-Wall Dashboard**, and provides **two-way Push-to-Talk voice radio** + **post-stint AI debriefing** via local **Ollama**, **faster-whisper**, and **Piper TTS**.
 
 ## Features
 
-- **Direct `$R3E` Shared Memory Ingestion (60 Hz):** Speed, throttle, brake, steering, gear, RPM, 4-wheel tire temps/wear/pressures, brake temps, ABS/TC triggers, fuel level/burn, opponent gaps, and flags.
-- **Deterministic Coaching & Strategy Engine:**
-  - Auto-segments tracks into corners (`T1`, `T2`, ...), computes braking points, trail-braking overlap, apex speeds, lockups/wheelspin, and `Δt` vs. your Personal Best.
-  - Tracks rolling fuel burn, remaining fuel laps, tire thermal/wear degradation, and closing gap trends to emit real-time **PUSH / MANAGE / CONSERVE / BOX** calls.
-- **Straightaway-Aware Two-Way Voice Radio:**
-  - Proactive tactical/coaching callouts wait for straightaways so you aren't distracted mid-braking (critical fuel/flag alerts speak immediately).
-  - Hold your Push-to-Talk key (`v` by default) or wheel/gamepad button to ask live questions (*"How are my rear tires?"*, *"Fuel remaining?"*).
-- **Second-Monitor Pit-Wall UI & Post-Stint Debrief:** Live telemetry, track map, distance-aligned trace overlays, corner scorecards, and AI debrief chat.
-- **Built-In Replay Simulator:** Test the full pipeline without RaceRoom open using `--replay`.
+- **Direct `$R3E` v3.6 Shared Memory Ingestion (60 Hz):** Speed, throttle, brake, steering, gear, RPM, 3-zone tire temps/wear/grip/dirt/flatspots, brake temps, ABS/TC triggers, fuel level/burn, and full 128-car grid data.
+- **Rival Intelligence Engine:** Overall & in-class standings, race & qualifying gap modes, per-rival closing rates (`s/lap`), estimated laps to catch, pitstop/compound/penalty tracking, blue-flag/traffic awareness, and battle alerts.
+- **Weather, Surface & Session Conditions (Honest Provenance):** RaceRoom `$R3E` v3.6 has **no native weather sensors** (`telemetry_weather_available = false`), so the system never fabricates rain/air-temp numbers—instead combining genuine telemetry proxies (tire/brake thermal windows, surface material `tarmac`/`grass`/`dirt`/`gravel`, grip, dirt, flatspots, damage %, flags, pit window, start procedure) with optional tagged VLM visual lighting/visibility cues.
+- **Fail-Closed RaceRoom-Only Screen Vision (`qwen2.5vl:7b`):**
+  - Strictly verifies the foreground window is `RRRE64.exe` / `RRRE.exe` via Win32 `OpenProcess` + `QueryFullProcessImageNameW` + `PrintWindow(PW_CLIENTONLY | PW_RENDERFULLCONTENT)` + post-capture TOCTOU focus re-check, with **zero desktop fallback** and RAM-only JPEG encoding.
+  - Supports **Passive** on-track periodic checks and **Active** manual/voice-triggered (*"How was my racing line and apex?"*) driving-line, curb, and track-limits coaching.
+- **Two-Way Voice Radio & Pit-Wall Dashboard:** Straightaway-aware proactive callouts (with critical priority bypass), Push-to-Talk (`v` or wheel/gamepad button), and a 4-tab React/Vite dashboard (`Live Pit Wall`, `Lap Traces`, `AI Vision`, `Stint Debrief`).
 
 ## Windows Setup (NVIDIA CUDA)
 
@@ -23,7 +21,7 @@
    cd ai-race-engineer
    powershell -ExecutionPolicy Bypass -File scripts\setup_windows.ps1
    ```
-3. Launch RaceRoom Racing Experience and enter a session, then run:
+3. Launch RaceRoom Racing Experience (Borderless Windowed recommended if using AI Vision) and enter a session, then run:
    ```bat
    scripts\start_engineer.bat
    ```
