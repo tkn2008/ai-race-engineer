@@ -275,6 +275,7 @@ class RaceEngineerRuntime:
 
         if not self.corners:
             self.corners = detect_corners(samples)
+        if not self.completed_laps:
             self.track_path = [{"x": round(s.pos_x, 2), "z": round(s.pos_z, 2), "d": round(s.dist_m, 1)} for s in samples[::4]]
 
         best_prev = min((l.lap_time_s for l in self.completed_laps if l.valid), default=None)
@@ -370,6 +371,10 @@ class RaceEngineerRuntime:
                 delta_s=round(delta_s, 3),
             )
         )
+        if not self.completed_laps and len(self.track_path) < 450:
+            self.track_path.append(
+                {"x": round(frame.pos_x, 2), "z": round(frame.pos_z, 2), "d": round(frame.lap_distance, 1)}
+            )
 
     def process_bundle(self, bundle: TelemetryBundle) -> RadioEvent | None:
         frame = bundle.frame
@@ -710,13 +715,73 @@ def create_app(
         ref_samples = runtime.store.get_lap_trace(session_id, best_lap.lap_number) if best_lap else []
         if ref_samples and best_lap and best_lap.lap_number != lap_number:
             samples = compute_delta_trace(samples, ref_samples)
+
+        n = max(1, len(samples))
+        stats = {
+            "top_speed_kph": round(max((s.speed_kph for s in samples), default=0.0), 1),
+            "avg_speed_kph": round(sum(s.speed_kph for s in samples) / n, 1),
+            "full_throttle_pct": round(sum(1 for s in samples if s.throttle >= 0.95) * 100.0 / n, 1),
+            "braking_pct": round(sum(1 for s in samples if s.brake >= 0.08) * 100.0 / n, 1),
+            "coasting_pct": round(sum(1 for s in samples if s.throttle < 0.08 and s.brake < 0.08) * 100.0 / n, 1),
+            "max_lat_g": round(max((abs(s.lat_g) for s in samples), default=0.0), 2),
+            "max_long_g": round(max((abs(s.long_g) for s in samples), default=0.0), 2),
+        }
         return {
             "session_id": session_id,
             "lap_number": lap_number,
             "reference_lap_number": best_lap.lap_number if best_lap else None,
+            "stats": stats,
             "samples": [s.model_dump() for s in samples],
             "reference_samples": [s.model_dump() for s in ref_samples] if ref_samples else [],
         }
+
+    @app.get("/api/setup")
+    async def get_setup() -> dict[str, Any]:
+        return {
+            "telemetry": app_cfg.telemetry.model_dump(),
+            "ai": app_cfg.ai.model_dump(),
+            "voice": app_cfg.voice.model_dump(),
+            "ptt": app_cfg.ptt.model_dump(),
+            "vision": runtime.vision.config.model_dump(),
+        }
+
+    @app.post("/api/setup/save")
+    async def save_setup(payload: dict[str, Any]) -> dict[str, Any]:
+        import tomli_w
+
+        if "telemetry" in payload and isinstance(payload["telemetry"], dict):
+            for k in ("poll_hz", "stream_hz"):
+                if k in payload["telemetry"]:
+                    setattr(app_cfg.telemetry, k, int(payload["telemetry"][k]))
+        if "ai" in payload and isinstance(payload["ai"], dict):
+            if "model" in payload["ai"]:
+                app_cfg.ai.model = str(payload["ai"]["model"])
+                runtime.engineer.cfg.model = app_cfg.ai.model
+        if "voice" in payload and isinstance(payload["voice"], dict):
+            for k in ("enabled", "pitwall_readout", "speak_on_straights_only"):
+                if k in payload["voice"]:
+                    setattr(app_cfg.voice, k, bool(payload["voice"][k]))
+            runtime.engineer.speak_on_straights_only = app_cfg.voice.speak_on_straights_only
+        if "ptt" in payload and isinstance(payload["ptt"], dict):
+            if "keyboard_key" in payload["ptt"]:
+                app_cfg.ptt.keyboard_key = str(payload["ptt"]["keyboard_key"])
+            if "gamepad_button" in payload["ptt"]:
+                app_cfg.ptt.gamepad_button = str(payload["ptt"]["gamepad_button"])
+        if "vision" in payload and isinstance(payload["vision"], dict):
+            runtime.vision.update_config(payload["vision"], frame=runtime.latest_frame)
+            app_cfg.vision = runtime.vision.config
+
+        cfg_out = Path("config.toml")
+        dump_data = {
+            "telemetry": app_cfg.telemetry.model_dump(),
+            "ai": app_cfg.ai.model_dump(),
+            "voice": app_cfg.voice.model_dump(),
+            "ptt": app_cfg.ptt.model_dump(),
+            "vision": app_cfg.vision.model_dump(),
+            "server": app_cfg.server.model_dump(),
+        }
+        cfg_out.write_bytes(tomli_w.dumps(dump_data).encode("utf-8"))
+        return {"ok": True, "saved_to": str(cfg_out.resolve()), "config": dump_data}
 
     @app.get("/api/sessions/{session_id}/radio")
     async def session_radio(session_id: str) -> list[dict]:

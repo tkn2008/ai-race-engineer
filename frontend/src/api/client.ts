@@ -70,3 +70,25 @@ export async function speakText(text: string) {
   if (!res.ok) throw new Error('Failed to speak text');
   return res.json();
 }
+
+export async function fetchHealth() {
+  const res = await fetch('/api/health');
+  if (!res.ok) throw new Error('Health check failed');
+  return res.json();
+}
+
+export async function fetchSetup() {
+  const res = await fetch('/api/setup');
+  if (!res.ok) throw new Error('Failed to load setup');
+  return res.json();
+}
+
+export async function saveSetup(payload: Record<string, unknown>) {
+  const res = await fetch('/api/setup/save', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error('Failed to save setup');
+  return res.json();
+}

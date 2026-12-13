@@ -1,9 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Activity, Eye, LineChart, MessageSquare, ShieldCheck, ShieldOff, Volume2, VolumeX } from 'lucide-react';
+import { Activity, Eye, LineChart, MessageSquare, ShieldCheck, ShieldOff, Sliders, Volume2, VolumeX } from 'lucide-react';
 import { askRadio, patchVoiceConfig } from './api/client';
 import { ChatMsg, DebriefChat } from './components/DebriefChat';
+import { InDepthAnalysis } from './components/InDepthAnalysis';
 import { LivePitWall } from './components/LivePitWall';
-import { TraceAnalysis } from './components/TraceAnalysis';
+import { SetupWizard } from './components/SetupWizard';
 import { VisionCoachPanel } from './components/VisionCoachPanel';
 import { useRaceEngineerStream } from './hooks/useRaceEngineerStream';
 
@@ -25,7 +26,8 @@ function speakInBrowser(text: string) {
 }
 
 export function App() {
-  const [tab, setTab] = useState<'live' | 'traces' | 'vision' | 'debrief'>('live');
+  const [tab, setTab] = useState<'live' | 'indepth' | 'vision' | 'debrief'>('live');
+  const [setupOpen, setSetupOpen] = useState(false);
   const [browserVoice, setBrowserVoice] = useState(true);
   const lastSpokenIdRef = useRef<string | null>(null);
   const {
@@ -74,58 +76,66 @@ export function App() {
     <div className="app-shell">
       <header className="topbar">
         <div>
-          <div style={{ fontWeight: 800, fontSize: 16, letterSpacing: '0.02em' }}>
-            AI RACE ENGINEER <span style={{ color: '#38bdf8' }}>// RACEROOM</span>
+          <div style={{ fontWeight: 800, fontSize: 15, letterSpacing: '0.03em' }}>
+            RACE ENGINEER <span style={{ color: '#38bdf8' }}>// R3E PIT WALL</span>
           </div>
-          <div style={{ fontSize: 12, color: '#94a3b8' }}>
+          <div style={{ fontSize: 11, color: '#7d8da6' }}>
             {snapshot.frame ? `${snapshot.frame.track_name} · ${snapshot.frame.car_name}` : 'Waiting for RaceRoom session'}
           </div>
         </div>
 
         <nav className="nav-tabs">
           <button className={`tab-btn ${tab === 'live' ? 'active' : ''}`} onClick={() => setTab('live')}>
-            <Activity size={15} /> Live Pit Wall
+            <Activity size={14} /> Pit Wall
           </button>
-          <button className={`tab-btn ${tab === 'traces' ? 'active' : ''}`} onClick={() => setTab('traces')}>
-            <LineChart size={15} /> Lap Traces
+          <button className={`tab-btn ${tab === 'indepth' ? 'active' : ''}`} onClick={() => setTab('indepth')}>
+            <LineChart size={14} /> In-Depth
           </button>
           <button className={`tab-btn ${tab === 'vision' ? 'active' : ''}`} onClick={() => setTab('vision')}>
-            <Eye size={15} /> AI Vision
+            <Eye size={14} /> AI Vision
           </button>
           <button className={`tab-btn ${tab === 'debrief' ? 'active' : ''}`} onClick={() => setTab('debrief')}>
-            <MessageSquare size={15} /> Stint Debrief
+            <MessageSquare size={14} /> Debrief
           </button>
         </nav>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+          <button
+            className="btn"
+            style={{ fontSize: 11, padding: '4px 9px', display: 'inline-flex', alignItems: 'center', gap: 5 }}
+            onClick={() => setSetupOpen(true)}
+            title="Open Setup Wizard"
+          >
+            <Sliders size={12} /> Setup
+          </button>
           <button
             className={`btn ${browserVoice ? 'btn-primary' : ''}`}
-            style={{ fontSize: 11, padding: '5px 10px', display: 'inline-flex', alignItems: 'center', gap: 5 }}
+            style={{ fontSize: 11, padding: '4px 9px', display: 'inline-flex', alignItems: 'center', gap: 5 }}
             onClick={toggleBrowserVoice}
             title="Toggle Pit-Wall out-loud voice readout"
           >
-            {browserVoice ? <Volume2 size={13} /> : <VolumeX size={13} />}
-            {browserVoice ? 'READOUT: ON' : 'READOUT: OFF'}
+            {browserVoice ? <Volume2 size={12} /> : <VolumeX size={12} />}
+            {browserVoice ? 'READOUT' : 'MUTED'}
           </button>
           <span
             className="badge"
             style={{
-              background: guardAllowed ? '#052e16' : '#1e293b',
-              color: guardAllowed ? '#86efac' : '#94a3b8',
+              background: guardAllowed ? '#052212' : '#131b27',
+              color: guardAllowed ? '#86efac' : '#7d8da6',
             }}
             title={visionStatus?.guard_reason || 'RaceRoom-only Vision Guard'}
           >
-            {guardAllowed ? <ShieldCheck size={12} /> : <ShieldOff size={12} />}
-            {visionStatus ? `VISION: ${visionStatus.guard_state}` : 'VISION: OFF'}
+            {guardAllowed ? <ShieldCheck size={11} /> : <ShieldOff size={11} />}
+            {visionStatus ? visionStatus.guard_state : 'disabled'}
           </span>
           <span
             className="badge"
             style={{
-              background: wsConnected ? '#052e16' : '#450a0a',
+              background: wsConnected ? '#052212' : '#2c0909',
               color: wsConnected ? '#86efac' : '#fca5a5',
             }}
           >
-            {wsConnected ? 'LIVE STREAM' : 'DISCONNECTED'}
+            {wsConnected ? 'LIVE' : 'OFFLINE'}
           </span>
         </div>
       </header>
@@ -138,17 +148,16 @@ export function App() {
             visionStatus={visionStatus}
             visionHistory={visionHistory}
             onAskRadio={handleAskRadio}
+            onSpeakText={speakInBrowser}
             onVisionStatusChange={setVisionStatus}
             onNewVisionEvaluation={addVisionEvaluation}
           />
         )}
-        {tab === 'traces' && (
-          <TraceAnalysis
+        {tab === 'indepth' && (
+          <InDepthAnalysis
             sessionId={snapshot.session_id}
             laps={snapshot.completed_laps}
-            liveTrace={snapshot.live_trace}
-            refTrace={snapshot.ref_trace}
-            trackLength={snapshot.frame?.track_length}
+            frame={snapshot.frame}
           />
         )}
         {tab === 'vision' && (
@@ -168,6 +177,12 @@ export function App() {
           />
         )}
       </main>
+
+      <SetupWizard
+        open={setupOpen}
+        onClose={() => setSetupOpen(false)}
+        onBrowserVoiceChange={setBrowserVoice}
+      />
     </div>
   );
 }
